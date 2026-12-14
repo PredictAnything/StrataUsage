@@ -9,8 +9,9 @@
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078d6.svg)](#)
 [![Dependencies: none](https://img.shields.io/badge/Dependencies-zero%20(stdlib%20only)-orange.svg)](#)
 [![Strata extension](https://img.shields.io/badge/Strata-extension-8a2be2.svg)](https://github.com/Niko1221/Strata)
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C.svg?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/ncp/payment/8PTPK59VH9AUE)
 
-[What you get](#what-you-get) • [Install in 60 seconds](#install-in-60-seconds) • [Features](#features) • [Screenshots](#screenshots) • [How it works](#how-it-works) • [Troubleshooting](#troubleshooting)
+[What you get](#what-you-get) • [Install in 60 seconds](#install-in-60-seconds) • [Features](#features) • [Screenshots](#screenshots) • [Support](#support-stratausage) • [How it works](#how-it-works) • [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -193,6 +194,38 @@ VRAM 10.9 / 12 GiB, CPU, RAM, 73 °C, 156.9 W / 170 W, disk read / write — and
 (GPU util, GPU power, CPU, tok/s, prefill, disk read). Drag it anywhere by its header; the ✕
 closes it.*
 
+## Support StrataUsage
+
+<a href="https://www.paypal.com/ncp/payment/8PTPK59VH9AUE"><img src="https://img.shields.io/badge/Donate%20with%20PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Donate with PayPal" height="48"></a>
+
+**StrataUsage is free, stays free, and will stay free.** No ads, no telemetry, no account, no
+locked features — the dashboard you see is the whole product. It is built, tested and maintained
+in spare time on real hardware (an RTX 3060 that also has to render the screenshots on this page),
+and every hour of it is an hour nobody paid for.
+
+If this dashboard saved you a screenshot, a guess or a wasted generation, a small donation is the
+cheapest way to say thanks — and it goes straight to:
+
+- **electricity & hardware wear** — every feature is verified on a real GPU before it ships;
+- **new features** — range charts, the floating panel, per-drive history all started as "one more
+  thing would be nice";
+- **keeping the installer honest** — new Strata versions, new Windows builds, real-user bug reports.
+
+### What your donation does
+
+| Amount | What it means |
+|---|---|
+| **$3** | A coffee. The build machine stays awake one more evening. |
+| **$5** | "Lights on" — a month of electricity for testing on real hardware. |
+| **$10** | Feature momentum — your feature request jumps the queue. |
+| **$25+** | **Hall of fame** — your name (or link) in [SUPPORTERS.md](SUPPORTERS.md), forever. |
+
+Donations are optional, one-click, and handled entirely by PayPal — this project never touches
+your money or your data. But if you can, [press the button](https://www.paypal.com/ncp/payment/8PTPK59VH9AUE):
+every donor is a reason this extension keeps existing.
+
+<a href="https://www.paypal.com/ncp/payment/8PTPK59VH9AUE"><img src="https://img.shields.io/badge/♥%20Support%20on%20PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white" alt="Support on PayPal" height="40"></a>
+
 ## How it works
 
 ```
@@ -290,6 +323,7 @@ real thing, it's the engine this dashboard watches. Released under the
 
 **One double-click. Zero dependencies. Strata's files untouched.**
 
-If StrataUsage saves you a screenshot or two, give the repo a ⭐.
+If StrataUsage saves you a screenshot or two, give the repo a ⭐ —
+and if it saves you real money or real time, [buy the maintainer a coffee on PayPal](https://www.paypal.com/ncp/payment/8PTPK59VH9AUE).
 
 </div>
