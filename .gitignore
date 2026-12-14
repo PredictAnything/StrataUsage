@@ -1,0 +1,13 @@
+# never ship usage data or caches
+__pycache__/
+*.pyc
+.strata/
+usage.db
+usage.db-shm
+usage.db-wal
+ui.port
+settings.json
+
+# OS junk
+Thumbs.db
+desktop.ini

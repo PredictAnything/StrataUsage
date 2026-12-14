@@ -1,0 +1,10 @@
+# Windows batch files must keep CRLF so cmd.exe is happy on every clone
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+# everything else stays LF
+*.py text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+*.ico binary
+*.png binary
