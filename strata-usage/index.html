@@ -120,6 +120,11 @@ footer{max-width:1440px;margin:0 auto;padding:0 20px 30px;color:var(--faint);fon
 .rangebar .sep{width:1px;height:18px;background:var(--border2);margin:0 4px}
 button.on{border-color:var(--blue);color:var(--blue);background:rgba(88,166,255,.1)}
 .card.cyan .v{color:var(--cyan)}
+.lifeline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);
+  border-radius:12px;padding:8px 14px;margin-bottom:12px;font-size:12.5px;color:var(--muted)}
+.lifeline b{color:var(--text);font-variant-numeric:tabular-nums}
+.lifeline .ttl{font-weight:650;color:var(--purple);font-size:11.5px;text-transform:uppercase;letter-spacing:.6px}
+.lifeline .sep{width:1px;height:16px;background:var(--border2)}
 </style>
 </head>
 <body>
@@ -148,6 +153,7 @@ button.on{border-color:var(--blue);color:var(--blue);background:rgba(88,166,255,
   <div class="note hidden" id="noteErr"></div>
 
   <div class="rangebar" id="rangeBar"></div>
+  <div class="lifeline hidden" id="lifeLine"></div>
   <section class="kpis" id="kpis"></section>
 
   <section>
@@ -170,7 +176,13 @@ button.on{border-color:var(--blue);color:var(--blue);background:rgba(88,166,255,
     <div id="drivesPanel"><span style="color:var(--faint)">Reading drives…</span></div>
     <div id="drvHistWrap" class="hidden" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-        <span style="font-size:12.5px;font-weight:600">Recorded per-drive history — disk read / write per day, last 30 days</span>
+        <span id="drvGrainLbl" style="font-size:12.5px;font-weight:600">Recorded per-drive history — disk read / write per day, last 30 days</span>
+        <select id="drvGrain" title="Show the recorded history per day, week, month or year" style="background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:4px 8px;font-size:12.5px">
+          <option value="daily">Daily · last 30 days</option>
+          <option value="weekly">Weekly · last 8 weeks</option>
+          <option value="monthly">Monthly · last 12 months</option>
+          <option value="yearly">Yearly · all years</option>
+        </select>
         <select id="drvSel" style="background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:4px 8px;font-size:12.5px"></select>
         <span id="drvSince" style="font-size:11.5px;color:var(--faint)"></span>
       </div>
@@ -439,6 +451,19 @@ function renderOverview(){
       "No usage recorded yet. This dashboard records Strata's requests itself: it reads the finished-request history the server keeps and stores it here, and measures this PC's network and disk usage directly all the time. Send one request in Strata and it shows up within a few seconds.";
   } else noteEl.classList.add("hidden");
 
+  /* the lifetime counter: always on, whatever range the buttons above select */
+  const L=OV.all||{},lifeEl=document.getElementById("lifeLine");
+  if(OV.recorded||OV.sys_recorded){
+    lifeEl.classList.remove("hidden");
+    lifeEl.innerHTML='<span class="ttl">Lifetime · always on</span>'+
+      (OV.first_ts?'<span title="The first thing recorded in this database">since '+dtFull(OV.first_ts)+'</span><span class="sep"></span>':'')+
+      '<span title="All tokens recorded since then"><b>'+fmt((L.prompt||0)+(L.output||0))+'</b> tokens</span>'+
+      '<span><b>'+fmt(L.n||0)+'</b> requests</span><span class="sep"></span>'+
+      '<span title="Whole-PC data sent / received since then">↑ <b>'+bytes(L.net_out||0)+'</b> · ↓ <b>'+bytes(L.net_in||0)+'</b></span>'+
+      '<span title="Whole-PC disk read / write since then">disk R <b>'+bytes(L.disk_read||0)+'</b> · W <b>'+bytes(L.disk_write||0)+'</b></span>'+
+      '<span class="sep"></span><span title="Estimated electricity for the whole lifetime">'+money(L.cost||0)+' est. electricity</span>';
+  }else{lifeEl.classList.add("hidden");}
+
   const a=RANGE==="all"?(OV.all||{}):(((OV.periods||{})[RANGE])||{});
   const rLabel=(RANGES.find(x=>x[0]===RANGE)||[])[1]||"";
   const reused=Math.min(a.reused||0,a.prompt||0),fresh=Math.max(0,(a.prompt||0)-reused);
@@ -699,13 +724,19 @@ async function pollDrives(){
   try{renderDrives(await getJSON("/api/drives"));}catch(e){}
 }
 let DRV_SEL = localStorage.getItem("strata_usage_drv")||"";
+const DRV_GRAINS=["daily","weekly","monthly","yearly"];
+let DRV_GRAIN=localStorage.getItem("strata_usage_drv_grain")||"daily";
+if(!DRV_GRAINS.includes(DRV_GRAIN))DRV_GRAIN="daily";
+const DRV_GRAIN_TXT={daily:"per day, last 30 days",weekly:"per week, last 8 weeks",
+  monthly:"per month, last 12 months",yearly:"per year, all years"};
 function drvKey(d){return d.letter||d.instance||"?";}
 function drvChart(j){
   const el=document.getElementById("drvChart");
-  const daily=(j&&j.daily)||[];
+  const series=DRV_GRAIN==="daily"?((j&&j.daily)||[]):DRV_GRAIN==="weekly"?((j&&j.weekly)||[]):
+    DRV_GRAIN==="monthly"?((j&&j.monthly)||[]):((j&&j.yearly)||[]);
   const ds=(j&&j.drives)||[];
   const sel=document.getElementById("drvSel");
-  if(!ds.length||!daily.length){el.innerHTML="";return;}
+  if(!ds.length||!series.length){el.innerHTML="";return;}
   /* the picker: every drive that has recorded bytes, plus the one currently selected if still present */
   const keys=ds.map(drvKey);
   if(!keys.includes(DRV_SEL)){
@@ -718,11 +749,16 @@ function drvChart(j){
     return '<option value="'+esc(k)+'"'+(k===DRV_SEL?" selected":"")+'>'+esc(nm)+'</option>';
   }).join("");
   sel.onchange=()=>{DRV_SEL=sel.value;localStorage.setItem("strata_usage_drv",DRV_SEL);drvChart(j);};
+  /* the grain dropdown: daily (as before) / weekly / monthly / yearly, remembered between visits */
+  const gs=document.getElementById("drvGrain");
+  document.getElementById("drvGrainLbl").textContent="Recorded per-drive history — disk read / write "+DRV_GRAIN_TXT[DRV_GRAIN];
+  if(gs){gs.value=DRV_GRAIN;gs.onchange=()=>{DRV_GRAIN=gs.value;localStorage.setItem("strata_usage_drv_grain",DRV_GRAIN);drvChart(j);};}
   document.getElementById("drvSince").textContent=j.first_recorded?
     ("recording since "+dtFull(j.first_recorded)):"";
-  /* grouped bars: read + write per local day */
-  const rows=daily.map(d=>({key:dayLabel(d.day),r:(d.drives||{})[DRV_SEL]?((d.drives[DRV_SEL].r)||0):0,
-                            w:(d.drives||{})[DRV_SEL]?((d.drives[DRV_SEL].w)||0):0}));
+  /* grouped bars: read + write per bucket, at the chosen grain */
+  const labelFn=DRV_GRAIN==="daily"?dayLabel:DRV_GRAIN==="weekly"?weekLabel:DRV_GRAIN==="monthly"?monthLabel:yearLabel;
+  const rows=series.map(d=>({key:labelFn(d.day),r:(d.drives||{})[DRV_SEL]?((d.drives[DRV_SEL].r)||0):0,
+                             w:(d.drives||{})[DRV_SEL]?((d.drives[DRV_SEL].w)||0):0}));
   const W=900,H=210,L=58,R=8,T=12,B=26,pw=W-L-R,ph=H-T-B;
   const maxV=niceMax(Math.max(1,...rows.map(r=>Math.max(r.r,r.w))));
   const bw=pw/rows.length,barw=Math.max(1.5,Math.min(9,bw*0.36));

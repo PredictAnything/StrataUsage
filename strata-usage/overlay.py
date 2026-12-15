@@ -33,6 +33,7 @@ BG = "#0b0e14"; PANEL = "#121724"; PANEL2 = "#1a2133"; BORDER = "#232c42"
 TEXT = "#dfe6f2"; MUTED = "#8b96ad"; FAINT = "#5c677d"
 BLUE = "#58a6ff"; PURPLE = "#bc8cff"; GREEN = "#3fb950"; AMBER = "#d29922"
 RED = "#f85149"; CYAN = "#39c5cf"; DISK = "#f0883e"
+TEAL = "#1aa7a0"; TEAL_FILL = "#0d6b67"      # Task Manager's disk-activity graphs
 W, PAD = 312, 10
 
 
@@ -75,6 +76,16 @@ def fmt_bytes(n):
     return f"{int(round(n))} B"
 
 
+def fmt_rate(b):
+    """A disk speed in the short Task-Manager style: 12.3M, 340K, 512 (bytes per second)."""
+    if b is None: return "—"
+    b = float(b); a = abs(b)
+    if a >= 2**30: return f"{b / 2**30:.1f}G"
+    if a >= 2**20: return f"{b / 2**20:.1f}M"
+    if a >= 2**10: return f"{b / 2**10:.0f}K"
+    return str(int(round(b)))
+
+
 class Bar:
     """A thin track with a fill - the dashboard's .hwrow bars."""
 
@@ -98,21 +109,28 @@ class Spark:
         self.w, self.h = w, h
         self.cv = tk.Canvas(parent, width=w, height=h, bg=BG, highlightthickness=0)
 
-    def draw(self, vals, color):
+    def draw(self, vals, color, fill=None, fixed_max=None):
         self.cv.delete("all")
         pts = [v for v in (vals or []) if isinstance(v, (int, float)) and v == v]
         if len(pts) < 2:
             self.cv.create_line(0, self.h - 2, self.w, self.h - 2, fill=BORDER)
             return
         pts = pts[-60:]
-        lo, hi = min(pts), max(pts)
-        if hi - lo < 1e-9:
-            lo -= 0.5; hi += 0.5
+        if fixed_max is not None:                      # the disk graphs keep a fixed 0-100% scale,
+            lo, hi = 0.0, float(fixed_max)            # like Task Manager's, not a per-graph auto-scale
+        else:
+            lo, hi = min(pts), max(pts)
+            if hi - lo < 1e-9:
+                lo -= 0.5; hi += 0.5
         step = self.w / (len(pts) - 1)
         xy = []
         for i, v in enumerate(pts):
+            v = max(lo, min(hi, v))
             y = self.h - 2 - (self.h - 5) * (v - lo) / (hi - lo)
             xy.extend((i * step, y))
+        if fill:
+            self.cv.create_polygon(*(xy + [xy[-2], self.h - 1, xy[0], self.h - 1]),
+                                   fill=fill, outline="")
         self.cv.create_line(*xy, fill=color, width=1.5)
 
 
@@ -123,6 +141,7 @@ class Overlay:
         self.rate_ms = max(1, int(rate)) * 1000
         self.data = None          # the last /api/live payload, or None when unreachable
         self.host = None          # the desktop host's readings while no model is loaded, or None
+        self.disks = []           # per-physical-disk rows from /api/live (Task Manager style graphs)
         self.totals = None        # the last /api/totals payload (polled every second: the speed needs every poll)
         self.fetch_failed = False
 
@@ -197,18 +216,25 @@ class Overlay:
         self.speed_lbl.pack(fill="x", pady=(4, 0))
 
         sparks = tk.Frame(body, bg=BG)
-        sparks.pack(fill="x", padx=PAD, pady=(8, PAD))
+        sparks.pack(fill="x", padx=PAD, pady=(8, 2))
         self.sparks = {}
-        spark_names = {"gpu_util": "GPU util", "gpu_power": "GPU power", "cpu": "CPU",
-                       "tok_s": "tok/s", "prefill_tok_s_mean": "prefill", "disk_read_mb": "disk read"}
-        for i, (key, color) in enumerate((("gpu_util", GREEN), ("gpu_power", AMBER), ("cpu", BLUE),
-                                          ("tok_s", PURPLE), ("prefill_tok_s_mean", CYAN), ("disk_read_mb", DISK))):
+        spark_names = {"gpu_util": "GPU util", "cpu": "CPU", "prefill_tok_s_mean": "prefill"}
+        for i, (key, color) in enumerate((("gpu_util", GREEN), ("cpu", BLUE),
+                                          ("prefill_tok_s_mean", CYAN))):
             cell = tk.Frame(sparks, bg=BG)
             cell.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 12), pady=(0, 4))
             tk.Label(cell, text=spark_names[key], bg=BG, fg=FAINT,
                      font=("Segoe UI", 8)).pack(anchor="w")
             sp = Spark(cell); sp.cv.pack()
             self.sparks[key] = (sp, color)
+
+        # ---- per-disk graphs, the way Task Manager lists its disks: one filled sparkline row per
+        # physical disk with its number, letter, media type, current % of disk time and the drive's
+        # live read / write speed ----
+        self.disk_frame = tk.Frame(body, bg=BG)
+        self.disk_frame.pack(fill="x", padx=PAD, pady=(4, PAD))
+        self.disk_rows = {}
+        self._disk_keys = None
 
         self.root.after(self.rate_ms, self.tick)
         self.root.after(1000, self._totals_tick)      # the first figures about a second after the window opens
@@ -245,6 +271,49 @@ class Overlay:
     def _drag_start(self, e):
         self._drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
 
+    def _disk_row(self, parent):
+        """One disk row: the filled sparkline on the left; on the right the name + media type with
+        the % of disk time at the far right, and under them the drive's live read / write speed."""
+        row = tk.Frame(parent, bg=BG)
+        sp = Spark(row, w=96, h=22); sp.cv.pack(side="left")
+        right = tk.Frame(row, bg=BG)
+        right.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        line1 = tk.Frame(right, bg=BG); line1.pack(fill="x")
+        pct = tk.Label(line1, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="e")
+        pct.pack(side="right")
+        name = tk.Label(line1, text="", bg=BG, fg=TEXT, font=("Segoe UI", 9), anchor="w")
+        name.pack(side="left")
+        typ = tk.Label(line1, text="", bg=BG, fg=FAINT, font=("Segoe UI", 8), anchor="w")
+        typ.pack(side="left", padx=(6, 0))
+        rw = tk.Label(right, text="", bg=BG, fg=MUTED, font=("Segoe UI", 8), anchor="w")
+        rw.pack(fill="x")
+        return row, sp, name, typ, pct, rw
+
+    def _render_disks(self, disks):
+        """One Task-Manager-style row per physical disk. Rows are rebuilt only when the disk set
+        changes (a drive plugged in or out); otherwise just the figures and sparklines refresh."""
+        keys = tuple(d.get("instance") for d in (disks or []))
+        if keys != self._disk_keys:
+            for wdg in self.disk_frame.winfo_children():
+                wdg.destroy()
+            self.disk_rows, self._disk_keys = {}, keys
+            for d in (disks or []):
+                row, sp, name, typ, pct, rw = self._disk_row(self.disk_frame)
+                row.pack(fill="x", pady=(0, 3))
+                self.disk_rows[d.get("instance")] = (sp, name, typ, pct, rw)
+        for d in (disks or []):
+            cell = self.disk_rows.get(d.get("instance"))
+            if not cell:
+                continue
+            sp, name, typ, pct, rw = cell
+            letter = (" (%s:)" % d["letter"]) if d.get("letter") else ""
+            name.config(text="Disk %s%s" % ("?" if d.get("num") is None else d["num"], letter))
+            typ.config(text=d.get("type") or "")
+            p = d.get("pct")
+            pct.config(text=("\u2014" if p is None else "%d%%" % max(0, min(100, int(round(p))))))
+            rw.config(text="R %s/s   W %s/s" % (fmt_rate(d.get("r")), fmt_rate(d.get("w"))))
+            sp.draw(d.get("hist") or [], TEAL, fill=TEAL_FILL, fixed_max=100)
+
     def _drag_move(self, e):
         if self._drag:
             self.root.geometry(f"+{e.x_root - self._drag[0]}+{e.y_root - self._drag[1]}")
@@ -260,10 +329,12 @@ class Overlay:
                 # no model loaded: the usage server still forwards the Strata desktop app's hardware
                 # readings (if the app runs), so the Hardware section can stay alive standalone
                 self.data, self.host = None, j.get("host")
+            self.disks = j.get("disks") or []
             self.fetch_failed = False
         except Exception:                                      # the usage server itself is not answering
             self.data = None
             self.host = None
+            self.disks = []
             self.fetch_failed = True
         self.render()
         self._fit()
@@ -307,6 +378,7 @@ class Overlay:
                                    fmt_bytes(sp.get("out")) + "/s")
 
     def render(self):
+        self._render_disks(self.disks)
         if self.data:
             m = self.data.get("metrics") or {}
             lv = m.get("live") or {}

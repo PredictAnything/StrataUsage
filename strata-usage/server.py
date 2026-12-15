@@ -54,7 +54,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -539,8 +539,9 @@ if os.name == "nt":
                         continue
                     hir = self._add(r"\PhysicalDisk(%s)\Disk Read Bytes/sec" % inst)
                     hiw = self._add(r"\PhysicalDisk(%s)\Disk Write Bytes/sec" % inst)
+                    hpt = self._add("\\PhysicalDisk(%s)\\%% Disk Time" % inst)
                     if hir and hiw:
-                        self.disks.append((inst, hir, hiw))
+                        self.disks.append((inst, hir, hiw, hpt))
                 self.ok = bool(self.net) and self.disk is not None
                 if not self.ok:
                     self.err = "no usable counters"
@@ -595,10 +596,12 @@ if os.name == "nt":
                 if dr is None or dw is None:
                     return None
                 disks = {}
-                for inst, hr, hw in self.disks:
+                for inst, hr, hw, hp in self.disks:
                     vr, vw = rd(hr), rd(hw)
                     if vr is not None and vw is not None:
-                        disks[inst] = {"r": float(vr), "w": float(vw)}
+                        vp = rd(hp) if hp else None
+                        disks[inst] = {"r": float(vr), "w": float(vw),
+                                       "pct": (None if vp is None else float(vp))}
                 return {"in": float(rx), "out": float(tx), "disk_r": float(dr), "disk_w": float(dw),
                         "disks": disks}
             except Exception:                                                # noqa: BLE001
@@ -623,12 +626,15 @@ _SYS_ROWS = 0                   # aggregate minutes recorded by this process (sh
 # the bytes read/written since this dashboard started; _DRIVE_RATES the latest sample's B/s.
 _DRIVE_CUM = {}                 # instance name -> {"r": bytes, "w": bytes}
 _DRIVE_RATES = {}               # instance name -> {"r": B/s, "w": B/s}
+_DRIVE_PCT_HIST = {}            # instance name -> deque of recent % Disk Time samples (1 s apart)
 _DRV_MIN = {}                   # instance name -> {"r": bytes, "w": bytes} for the minute still open
 _DRV_MIN_START = None           # when that open minute began (epoch, floored to the minute)
 _DRIVE_META = []                # [{letter, label, fs, type, total, free}] per mounted drive
 _DRIVE_META_AT = 0.0            # refreshed at most every 30 s so plugging a drive in gets picked up
 _DRIVE_TYPES = {0: "unknown", 1: "no root", 2: "removable", 3: "fixed", 4: "network",
                  5: "CD-ROM", 6: "RAM disk"}
+_DISK_TYPES = {}                # physical disk number -> "HDD" / "SSD" / "Removable" (Task Manager style)
+_DISK_TYPES_AT = 0.0            # when the media-type map was last refreshed (10 min apart)
 
 
 def _drive_meta():
@@ -690,6 +696,81 @@ def _instance_letter(inst: str):
     carries no mounted volume (its instance is then just the disk number)."""
     m = re.search(r"([A-Za-z]):", inst or "")
     return m.group(1).upper() if m else None
+
+
+def _disk_num(inst: str):
+    """The physical disk number inside a PhysicalDisk instance name ("2 E:" -> 2), or 999 when the
+    name does not start with a number (sorting only)."""
+    m = re.match(r"\s*(\d+)", inst or "")
+    return int(m.group(1)) if m else 999
+
+
+def _disk_view() -> list:
+    """Task-Manager-style rows, one per physical disk: number, letter, media type (HDD / SSD /
+    Removable), the current % Disk Time, the live read / write rates and the last minute of %
+    samples - what the Strata Live overlay's disk graphs draw."""
+    with _SYS_LOCK:
+        rates = dict(_DRIVE_RATES)
+        hist = {k: list(v) for k, v in _DRIVE_PCT_HIST.items()}
+    out = []
+    for inst in sorted(rates, key=lambda s: (_disk_num(s), s)):
+        d = rates[inst]
+        num = _disk_num(inst)
+        out.append({"instance": inst, "num": (None if num == 999 else num),
+                    "letter": _instance_letter(inst), "type": _DISK_TYPES.get(num),
+                    "pct": d.get("pct"), "r": d.get("r"), "w": d.get("w"),
+                    "hist": hist.get(inst, [])})
+    return out
+
+
+def _disk_types_once():
+    """Map every physical disk number to the media type Task Manager shows (HDD / SSD / Removable):
+    Get-PhysicalDisk's MediaType, joined to Win32_DiskDrive's Index (the same number the performance
+    counter instances carry) by serial number, falling back to DeviceId == Index. USB sticks with no
+    reported media type become "Removable". One PowerShell call, at most every 10 minutes; a failed
+    query leaves the map as it was (the overlay then shows the disks without a type)."""
+    global _DISK_TYPES, _DISK_TYPES_AT
+    if os.name != "nt":
+        return
+    now = time.time()
+    if _DISK_TYPES and now - _DISK_TYPES_AT < 600.0:
+        return
+    script = (
+        "$pd = @(Get-PhysicalDisk); $wd = @(Get-CimInstance Win32_DiskDrive);"
+        "foreach ($w in $wd) {"
+        " $ws = ($w.SerialNumber -replace '\\s','');"
+        " $m = $pd | Where-Object { $s2 = ($_.SerialNumber -replace '\\s',''); $s2 -and $ws -and $s2 -eq $ws }"
+        " | Select-Object -First 1;"
+        " if (-not $m) { $m = $pd | Where-Object { $_.DeviceId -eq $w.Index } | Select-Object -First 1 };"
+        " if ($m) {"
+        "  $med = [string]$m.MediaType; $bus = [string]$m.BusType;"
+        "  $t = if ($bus -eq 'USB' -and ($med -eq '' -or $med -eq 'Unspecified')) { 'Removable' }"
+        "       elseif ($med -eq 'SSD' -or $med -eq 'HDD') { $med } else { '' };"
+        "  if ($t) { '{0}|{1}' -f $w.Index, $t } } }")
+    try:
+        cp = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                            capture_output=True, text=True, timeout=45,
+                            creationflags=0x08000000 if os.name == "nt" else 0)   # CREATE_NO_WINDOW
+    except Exception:                                                    # noqa: BLE001
+        return
+    out = {}
+    for line in (cp.stdout or "").splitlines():
+        parts = [p.strip() for p in line.strip().split("|")]
+        if len(parts) == 2 and parts[0].isdigit() and parts[1] in ("HDD", "SSD", "Removable"):
+            out[int(parts[0])] = parts[1]
+    if out:
+        _DISK_TYPES = out
+    _DISK_TYPES_AT = now
+
+
+def _disk_types_refresh():
+    """Daemon thread: keep the disk media-type map fresh (the first pass runs right at startup)."""
+    while True:
+        try:
+            _disk_types_once()
+        except Exception:                                                # noqa: BLE001
+            pass
+        time.sleep(600.0)
 
 # The schema control/serve/usage_log.py creates, copied so the dashboard can be the FIRST writer on a
 # machine where Strata has never run (standalone recording then works from a fresh install); usage_log
@@ -853,7 +934,10 @@ def _sys_tick(now: float):
             c = _DRIVE_CUM.setdefault(inst, {"r": 0.0, "w": 0.0})
             c["r"] += d["r"] * dt
             c["w"] += d["w"] * dt
-            _DRIVE_RATES[inst] = d
+            _DRIVE_RATES[inst] = {"r": d["r"], "w": d["w"], "pct": d.get("pct")}
+            h = _DRIVE_PCT_HIST.setdefault(inst, deque(maxlen=60))
+            if d.get("pct") is not None:
+                h.append(d["pct"])
             b = _DRV_MIN.setdefault(inst, {"r": 0.0, "w": 0.0})
             b["r"] += d["r"] * dt
             b["w"] += d["w"] * dt
@@ -1143,6 +1227,7 @@ def live_view() -> dict:
     out = {"online": state["ok"], "url": state["url"], "error": state["error"], "checked": state["checked"]}
     with _SYS_LOCK:
         out["system"] = {"active": _SYS["active"], "ok": _SYS["ok"], "err": _SYS["err"], "rows": _SYS_ROWS}
+    out["disks"] = _disk_view()              # per-physical-disk graphs: independent of the model state
     if not state["ok"] or not m:
         out["host"] = _host_view()          # hardware fallback while the model is not loaded
         return out
@@ -1159,19 +1244,22 @@ def live_view() -> dict:
 # ------------------------------------------------------------------ per-drive view ---------------------------------------------
 
 _DRV_HIST_LOCK = threading.Lock()
-_DRV_HIST = {"at": 0.0, "all": {}, "daily": [], "first": None}   # cached 10 s: drives_view is polled
-                                                                  # every refresh second, the table grows
+_DRV_HIST = {"at": 0.0, "all": {}, "daily": [], "weekly": [], "monthly": [], "yearly": [],
+             "first": None}   # cached 10 s: drives_view is polled every refresh second, the table grows
 
 
 def _drv_history(days: int = 30) -> dict:
     """The recorded per-drive history from the drive_minutes table: all-time read/write per drive
-    (keyed by letter, or the instance name for a disk without a volume) and the per-day series for
-    the last `days` local days. Cached for 10 s so the dashboard's 1 s refresh does not re-scan."""
+    (keyed by letter, or the instance name for a disk without a volume) plus four series - per day
+    for the last `days` local days, per Monday-start week for the last 8 weeks, per month for the
+    last 12 months and per year for every recorded year; the dashboard's grain dropdown picks one.
+    Cached for 10 s so the dashboard's 1 s refresh does not re-scan."""
     with _DRV_HIST_LOCK:
         now = time.time()
         if _DRV_HIST["all"] and now - _DRV_HIST["at"] < 10.0:
             return dict(_DRV_HIST)
-        all_t, daily, first = {}, [], None
+        all_t, first = {}, None
+        daily, weekly, monthly, yearly = [], [], [], []
         try:
             conn = sqlite3.connect(str(USAGE_DB), timeout=10)
             conn.execute("PRAGMA busy_timeout=5000")
@@ -1183,26 +1271,66 @@ def _drv_history(days: int = 30) -> dict:
                     all_t[key] = {"r": int(r or 0), "w": int(w or 0)}
                 row = conn.execute("SELECT MIN(ts) FROM drive_minutes").fetchone()
                 first = row[0] if row else None
-                # per-day totals, local days: ts floored with the machine's UTC offset
+                # every (local day, drive) total in one pass; the four series bucket these days
                 off = time.altzone if time.daylight and time.localtime().tm_isdst else time.timezone
                 last_day = int((now + off) // 86400)
                 rows = conn.execute(
                     "SELECT CAST((ts + ?) / 86400 AS INT) AS d,"
                     " COALESCE(NULLIF(letter,''), instance) AS k,"
                     " COALESCE(SUM(read_bytes),0), COALESCE(SUM(write_bytes),0)"
-                    " FROM drive_minutes WHERE ts >= ? GROUP BY d, k",
-                    (off, (last_day - days + 1) * 86400 - off)).fetchall()
+                    " FROM drive_minutes GROUP BY d, k", (off,)).fetchall()
                 by_day = {}
                 for d, k, r, w in rows:
                     by_day.setdefault(d, {})[k] = {"r": int(r or 0), "w": int(w or 0)}
-                for d in range(last_day - days + 1, last_day + 1):
-                    iso = (datetime(1970, 1, 1) + timedelta(days=d)).date().isoformat()
-                    daily.append({"day": iso, "drives": by_day.get(d, {})})
+                epoch = datetime(1970, 1, 1)
+
+                def merge(agg, key, drives):
+                    tgt = agg.setdefault(key, {})
+                    for k, v in drives.items():
+                        e = tgt.setdefault(k, {"r": 0, "w": 0})
+                        e["r"] += v["r"]; e["w"] += v["w"]
+
+                def day_iso(d):
+                    return (epoch + timedelta(days=d)).date().isoformat()
+
+                daily = [{"day": day_iso(d), "drives": by_day.get(d, {})}
+                         for d in range(last_day - days + 1, last_day + 1)]
+                # weeks start Monday: local day 0 (1970-01-01) was a Thursday, so (d + 3) % 7 is
+                # the Monday=0 weekday of that local day
+                monday = last_day - ((last_day + 3) % 7)
+                wk = {}
+                for d, drives in by_day.items():
+                    merge(wk, d - ((d + 3) % 7), drives)
+                weekly = [{"day": day_iso(monday - 7 * i), "drives": wk.get(monday - 7 * i, {})}
+                          for i in range(7, -1, -1)]
+                # months: the last 12 local months, the current one last
+                today = (epoch + timedelta(days=last_day)).date()
+                y, mo = today.year, today.month
+                for _ in range(11):
+                    y, mo = (y - 1, 12) if mo == 1 else (y, mo - 1)
+                mon = {}
+                for d, drives in by_day.items():
+                    dt = (epoch + timedelta(days=d)).date()
+                    merge(mon, (dt.year, dt.month), drives)
+                months = []
+                for _ in range(12):
+                    months.append((y, mo))
+                    y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
+                monthly = [{"day": date(yy, mm, 1).isoformat(), "drives": mon.get((yy, mm), {})}
+                           for yy, mm in months]
+                # years: every recorded year up to this one
+                yr = {}
+                for d, drives in by_day.items():
+                    merge(yr, (epoch + timedelta(days=d)).year, drives)
+                first_year = datetime.fromtimestamp(first).year if first else today.year
+                yearly = [{"day": date(yy, 1, 1).isoformat(), "drives": yr.get(yy, {})}
+                          for yy in range(first_year, today.year + 1)]
             finally:
                 conn.close()
         except Exception:                                                    # noqa: BLE001
             pass
-        _DRV_HIST.update(at=now, all=all_t, daily=daily, first=first)
+        _DRV_HIST.update(at=now, all=all_t, daily=daily, weekly=weekly, monthly=monthly,
+                         yearly=yearly, first=first)
         return dict(_DRV_HIST)
 
 
@@ -1240,7 +1368,9 @@ def drives_view() -> dict:
     for inst in sorted(set(list(cum) + list(rates))):   # disks with no mounted volume
         if inst and not _instance_letter(inst):
             out.append(_row(inst, None, "", "", "disk", None, None))
-    return {"drives": out, "daily": hist["daily"], "first_recorded": hist["first"],
+    return {"drives": out, "daily": hist["daily"], "weekly": hist["weekly"],
+            "monthly": hist["monthly"], "yearly": hist["yearly"],
+            "first_recorded": hist["first"],
             "at": time.time(), "ok": sys_ok,
             "error": None if sys_ok else "counters not available yet"}
 
@@ -1613,6 +1743,7 @@ def main() -> int:
     threading.Thread(target=_rec_sampler, daemon=True, name="req-recorder").start()
     threading.Thread(target=_host_sampler, daemon=True, name="host-sampler").start()
     threading.Thread(target=_overlay_watch, daemon=True, name="overlay-watch").start()
+    threading.Thread(target=_disk_types_refresh, daemon=True, name="disk-types").start()
     ThreadingHTTPServer.daemon_threads = True
     url = "http://127.0.0.1:%d/" % httpd.server_address[1]
     USAGE_DIR.mkdir(parents=True, exist_ok=True)
